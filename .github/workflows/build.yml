@@ -1,0 +1,62 @@
+name: Build JR Mouse IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Fetch upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: jqssun/darwin-bt-remote
+          ref: main
+          path: upstream
+          persist-credentials: false
+      - name: Prepare source
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD > UPSTREAM_COMMIT
+          brew list --versions xcodegen >/dev/null || brew install xcodegen
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName JR Mouse" BTRemote/Info.plist || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string JR Mouse" BTRemote/Info.plist
+          xcodegen generate
+      - name: Compile device application
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project BTRemote.xcodeproj -scheme BTRemote -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/jr-build" CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=org.jr.mouse build
+      - name: Package and verify unsigned IPA
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist/Payload"
+          cp -R "$RUNNER_TEMP/jr-build/Build/Products/Release-iphoneos/BTRemote.app" "$GITHUB_WORKSPACE/dist/Payload/"
+          app="$GITHUB_WORKSPACE/dist/Payload/BTRemote.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist")" = 'JR Mouse'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = 'org.jr.mouse'
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          lipo -verify_arch arm64 "$app/$exe"
+          cd "$GITHUB_WORKSPACE/dist"
+          zip -qry JR-Mouse-unsigned.ipa Payload
+          unzip -tq JR-Mouse-unsigned.ipa
+          shasum -a 256 JR-Mouse-unsigned.ipa > SHA256SUMS
+          cp "$GITHUB_WORKSPACE/upstream/UPSTREAM_COMMIT" .
+          cp "$GITHUB_WORKSPACE/upstream/LICENSE" LICENSE
+          tar --exclude=.git -czf JR-Mouse-corresponding-source.tar.gz -C "$GITHUB_WORKSPACE" upstream
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: JR-Mouse-build-001
+          path: |
+            dist/JR-Mouse-unsigned.ipa
+            dist/JR-Mouse-corresponding-source.tar.gz
+            dist/SHA256SUMS
+            dist/UPSTREAM_COMMIT
+            dist/LICENSE
+          if-no-files-found: error
